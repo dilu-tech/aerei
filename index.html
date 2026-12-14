@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Aerei su Firenze</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  html,body{margin:0;height:100%;background:#0f172a;font-family:Helvetica,Arial,sans-serif}
+  #map{position:absolute;inset:0;background:#0f172a}
+  .plane{width:28px;height:28px;margin:-14px 0 0 -14px}
+  .plane svg{width:28px;height:28px;filter:drop-shadow(0 0 2px #000)}
+  .lbl{position:absolute;left:20px;top:-6px;white-space:nowrap;font-size:12px;font-weight:bold;color:#e2e8f0;text-shadow:0 0 3px #000,0 0 3px #000}
+  .lbl small{font-weight:normal;color:#94a3b8}
+  #bar{position:absolute;left:0;right:0;top:0;z-index:999;padding:8px 12px;background:rgba(15,23,42,.85);color:#cbd5e1;font-size:14px;display:flex;justify-content:space-between}
+  #info{position:absolute;left:0;right:0;bottom:0;z-index:999;padding:12px 16px;background:rgba(15,23,42,.92);color:#e2e8f0;font-size:15px;display:none;line-height:1.5}
+  #info b{font-size:20px}
+  .leaflet-control-attribution{font-size:9px}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="bar"><span id="count">Carico…</span><span id="stat"></span></div>
+<div id="info"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+// ---- Impostazioni: cambia qui centro e raggio ----
+var CFG = { lat: 43.8100, lon: 11.2051, radiusNm: 40, zoom: 10, pollMs: 5000 };
+var APIS = ['https://api.adsb.lol/v2/point/', 'https://api.airplanes.live/v2/point/'];
+
+var map = L.map('map', {zoomControl:false}).setView([CFG.lat, CFG.lon], CFG.zoom);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png', {
+  maxZoom: 14, subdomains: 'abcd',
+  attribution: '&copy; OpenStreetMap, &copy; CARTO | dati: adsb.lol'
+}).addTo(map);
+L.circleMarker([CFG.lat, CFG.lon], {radius:5, color:'#f8fafc', weight:2, fillOpacity:0}).addTo(map)
+  .bindTooltip('Firenze Peretola', {permanent:true, direction:'right', offset:[8,0]});
+
+var PLANE = '<svg viewBox="0 0 24 24"><path fill="COLOR" stroke="#0f172a" stroke-width="1" d="M12 2L14 9L22 14V16L14 13.5L13.5 20L16 22V23L12 22L8 23V22L10.5 20L10 13.5L2 16V14L10 9Z"/></svg>';
+var planes = {}, selected = null;
+
+function color(p){
+  if (p.alt_baro === 'ground') return '#64748b';
+  if (p.baro_rate > 300) return '#5eead4';   // in salita
+  if (p.baro_rate < -300) return '#fbbf24';  // in discesa
+  return '#cbd5e1';
+}
+function altTxt(p){ return p.alt_baro === 'ground' ? 'a terra' : (p.alt_baro != null ? Math.round(p.alt_baro) + ' ft' : '?'); }
+function iconFor(p){
+  var name = (p.flight || p.r || p.hex || '').trim();
+  var html = '<div class="plane" style="transform:rotate(' + (p.track || 0) + 'deg)">' + PLANE.replace('COLOR', color(p)) + '</div>' +
+             '<div class="lbl">' + name + '<br><small>' + altTxt(p) + '</small></div>';
+  return L.divIcon({className:'', html:html, iconSize:[0,0]});
+}
+function showInfo(p){
+  var el = document.getElementById('info');
+  el.style.display = 'block';
+  el.innerHTML = '<b>' + ((p.flight || '').trim() || p.hex) + '</b> &nbsp;' + (p.t || '') + ' ' + (p.r || '') +
+    '<br>Quota: ' + altTxt(p) + ' &nbsp; Velocità: ' + Math.round(p.gs || 0) + ' kt' +
+    ' &nbsp; Salita/discesa: ' + Math.round(p.baro_rate || 0) + ' ft/min';
+}
+map.on('click', function(){ selected = null; document.getElementById('info').style.display = 'none'; });
+
+function update(list){
+  var now = Date.now(), seen = {};
+  for (var i = 0; i < list.length; i++){
+    var p = list[i];
+    if (p.lat == null || p.lon == null) continue;
+    seen[p.hex] = true;
+    var o = planes[p.hex];
+    var t0 = now - (p.seen_pos || 0) * 1000;
+    if (!o){
+      o = planes[p.hex] = { trail: L.polyline([], {color:'#475569', weight:2, opacity:.8}).addTo(map), pts: [] };
+      o.marker = L.marker([p.lat, p.lon], {icon: iconFor(p)}).addTo(map);
+      (function(h){ o.marker.on('click', function(e){ L.DomEvent.stopPropagation(e); selected = h; showInfo(planes[h].p); }); })(p.hex);
+    }
+    o.p = p; o.lat = p.lat; o.lon = p.lon; o.t0 = t0;
+    o.pts.push([p.lat, p.lon]); if (o.pts.length > 25) o.pts.shift();
+    o.trail.setLatLngs(o.pts);
+    o.marker.setIcon(iconFor(p));
+    if (selected === p.hex) showInfo(p);
+  }
+  for (var h in planes){
+    if (!seen[h]){ map.removeLayer(planes[h].marker); map.removeLayer(planes[h].trail); delete planes[h]; }
+  }
+  document.getElementById('count').textContent = list.length + ' aerei in zona';
+}
+
+// Muove gli aerei ogni secondo stimando la posizione da velocità e rotta
+function animate(){
+  var now = Date.now();
+  for (var h in planes){
+    var o = planes[h], p = o.p;
+    if (!p.gs || p.alt_baro === 'ground') continue;
+    var dt = (now - o.t0) / 3600000;           // ore
+    var d = p.gs * dt, tr = (p.track || 0) * Math.PI / 180;
+    var lat = o.lat + d * Math.cos(tr) / 60;
+    var lon = o.lon + d * Math.sin(tr) / (60 * Math.cos(o.lat * Math.PI / 180));
+    o.marker.setLatLng([lat, lon]);
+  }
+}
+setInterval(animate, 1000);
+
+var errs = [];
+function showErr(){
+  document.getElementById('stat').textContent = 'errore';
+  var el = document.getElementById('info');
+  el.style.display = 'block';
+  el.innerHTML = '<b>Non riesco a leggere i dati</b><br>' + errs.join('<br>') + '<br><small>Browser: ' + navigator.userAgent + '</small>';
+}
+function poll(i){
+  i = i || 0; if (i === 0) errs = [];
+  var host = APIS[i].split('/')[2];
+  var url = APIS[i] + CFG.lat + '/' + CFG.lon + '/' + CFG.radiusNm;
+  var x = new XMLHttpRequest();
+  x.open('GET', url); x.timeout = 10000;
+  x.onload = function(){
+    if (x.status !== 200){ errs.push(host + ': HTTP ' + x.status); return fail(i); }
+    var d;
+    try { d = JSON.parse(x.responseText); } catch(e){ errs.push(host + ': risposta non valida'); return fail(i); }
+    try {
+      update(d.ac || d.aircraft || []);
+      document.getElementById('stat').textContent = 'agg. ' + new Date().toLocaleTimeString('it-IT');
+      if (!selected) document.getElementById('info').style.display = 'none';
+    } catch(e){ errs.push('errore nella pagina: ' + e.message); showErr(); }
+  };
+  x.onerror = function(){ errs.push(host + ': rete bloccata o CORS'); fail(i); };
+  x.ontimeout = function(){ errs.push(host + ': timeout'); fail(i); };
+  x.send();
+}
+function fail(i){
+  if (i + 1 < APIS.length) return poll(i + 1);
+  showErr();
+}
+poll(); setInterval(poll, CFG.pollMs);
+</script>
+</body>
+</html>
